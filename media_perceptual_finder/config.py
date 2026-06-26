@@ -35,6 +35,18 @@ class MediaPerceptualFinderConfig:
     database_path: str = ""
     max_archive_entry_mb: int = 512
     max_index_workers: int = 0
+    index_images: bool = True
+    index_videos: bool = True
+    index_archives: bool = True
+    skip_common_cache_dirs: bool = False
+    max_image_megapixels: int = 0
+    min_image_width: int = 0
+    min_image_height: int = 0
+    commit_interval: int = 500
+    prefer_high_resolution: bool = True
+    only_larger_originals: bool = False
+    max_feature_candidates: int = 0
+    show_result_thumbnails: bool = True
 
     @classmethod
     def default(cls) -> "MediaPerceptualFinderConfig":

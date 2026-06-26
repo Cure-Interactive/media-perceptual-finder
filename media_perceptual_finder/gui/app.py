@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QHBoxLayout,
+    QCheckBox,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -94,7 +95,7 @@ class IndexWorker(QThread):
             logger.info("Index worker %s stats=%s", status.lower(), stats)
         except Exception:
             logger.exception("Index worker failed")
-            raise
+            self.finished_stats.emit("Indexing failed. See log for details.")
         finally:
             db.close()
 
@@ -137,8 +138,9 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.index_tab(), "Index")
         self.tabs.addTab(self.image_search_tab(), "Search by Image")
-        self.tabs.addTab(self.keyword_tab(), "Keyword Search")
         self.tabs.addTab(self.originals_tab(), "Original Finder")
+        self.tabs.addTab(self.keyword_tab(), "Keyword Search")
+        self.tabs.addTab(self.supported_tab(), "Supported")
         self.tabs.addTab(self.settings_tab(), "Settings")
         root = QWidget()
         layout = QVBoxLayout(root)
@@ -181,12 +183,14 @@ class MediaPerceptualFinderWindow(QMainWindow):
         layout = QVBoxLayout(widget)
         row = QHBoxLayout()
         self.image_query = DropLineEdit("Drop or choose a query image")
+        self.image_crop_match = QCheckBox("Crop/resize")
         browse = QPushButton("Browse")
         search = QPushButton("Search")
         browse.clicked.connect(lambda: self.pick_file(self.image_query))
         search.clicked.connect(self.run_image_search)
         self.image_query.dropped.connect(lambda _path: self.run_image_search())
         row.addWidget(self.image_query)
+        row.addWidget(self.image_crop_match)
         row.addWidget(browse)
         row.addWidget(search)
         self.image_results = QListWidget()
@@ -237,11 +241,13 @@ class MediaPerceptualFinderWindow(QMainWindow):
         row = QHBoxLayout()
         self.originals_folder = QLineEdit()
         self.originals_folder.setPlaceholderText("Choose folder of current images")
+        self.originals_crop_match = QCheckBox("Crop/resize")
         browse = QPushButton("Browse")
         run = QPushButton("Find Originals")
         browse.clicked.connect(self.pick_folder)
         run.clicked.connect(self.run_originals)
         row.addWidget(self.originals_folder)
+        row.addWidget(self.originals_crop_match)
         row.addWidget(browse)
         row.addWidget(run)
         self.originals_results = QListWidget()
@@ -257,6 +263,26 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.ffmpeg_path = QLineEdit(self.config.ffmpeg_path)
         self.ffprobe_path = QLineEdit(self.config.ffprobe_path)
         self.max_workers = QLineEdit(str(self.config.max_index_workers))
+        self.max_archive_entry_mb = QLineEdit(str(self.config.max_archive_entry_mb))
+        self.max_image_megapixels = QLineEdit(str(self.config.max_image_megapixels))
+        self.min_image_width = QLineEdit(str(self.config.min_image_width))
+        self.min_image_height = QLineEdit(str(self.config.min_image_height))
+        self.commit_interval = QLineEdit(str(self.config.commit_interval))
+        self.max_feature_candidates = QLineEdit(str(self.config.max_feature_candidates))
+        self.index_images = QCheckBox("Index images")
+        self.index_images.setChecked(self.config.index_images)
+        self.index_videos = QCheckBox("Index videos")
+        self.index_videos.setChecked(self.config.index_videos)
+        self.index_archives = QCheckBox("Index archives")
+        self.index_archives.setChecked(self.config.index_archives)
+        self.skip_common_cache_dirs = QCheckBox("Skip common cache/dev folders")
+        self.skip_common_cache_dirs.setChecked(self.config.skip_common_cache_dirs)
+        self.prefer_high_resolution = QCheckBox("Prefer high-resolution matches")
+        self.prefer_high_resolution.setChecked(self.config.prefer_high_resolution)
+        self.only_larger_originals = QCheckBox("Original Finder: only show candidates at least as large as the query")
+        self.only_larger_originals.setChecked(self.config.only_larger_originals)
+        self.show_result_thumbnails = QCheckBox("Show thumbnails in results")
+        self.show_result_thumbnails.setChecked(self.config.show_result_thumbnails)
         save = QPushButton("Save Settings")
         save.clicked.connect(self.save_settings)
         for label, line in [
@@ -265,11 +291,69 @@ class MediaPerceptualFinderWindow(QMainWindow):
             ("ffmpeg", self.ffmpeg_path),
             ("ffprobe", self.ffprobe_path),
             ("Index worker threads (0 = automatic)", self.max_workers),
+            ("Max archive entry MB", self.max_archive_entry_mb),
+            ("Max image megapixels (0 = no limit)", self.max_image_megapixels),
+            ("Min image width (0 = no minimum)", self.min_image_width),
+            ("Min image height (0 = no minimum)", self.min_image_height),
+            ("Commit interval while indexing (0 = end only)", self.commit_interval),
+            ("Max crop/resize candidates (0 = no limit)", self.max_feature_candidates),
         ]:
             layout.addWidget(QLabel(label))
             layout.addWidget(line)
+        for checkbox in [
+            self.index_images,
+            self.index_videos,
+            self.index_archives,
+            self.skip_common_cache_dirs,
+            self.prefer_high_resolution,
+            self.only_larger_originals,
+            self.show_result_thumbnails,
+        ]:
+            layout.addWidget(checkbox)
         layout.addWidget(save)
         layout.addStretch()
+        return widget
+
+    def supported_tab(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        text = QTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(
+            "\n".join(
+                [
+                    "Images",
+                    "  - Indexes png, jpg, jpeg, webp, avif, gif, bmp, tiff, and tga.",
+                    "  - Finds resized, recompressed, or format-changed whole-image matches with perceptual hashes.",
+                    "  - Finds cropped or harder resized matches when Crop/resize is enabled.",
+                    "",
+                    "Videos",
+                    "  - Indexes mp4, mov, mkv, webm, avi, wmv, flv, mpg, mpeg, and m4v.",
+                    "  - Uses ffprobe metadata and an ffmpeg representative frame for visual matching.",
+                    "  - Video matching is frame-based, not full multi-frame video similarity.",
+                    "",
+                    "Archives",
+                    "  - Reads zip archives directly.",
+                    "  - Reads tar, gz, bz2, xz, tgz, tbz2, and txz where Python tar support applies.",
+                    "  - Reads 7z, rar, and other configured formats through 7-Zip.",
+                    "  - Crop/resize matching currently applies to normal image files, not virtual archive entries.",
+                    "",
+                    "Search Modes",
+                    "  - Fast hash search is the default for normal whole-image matching.",
+                    "  - Crop/resize search uses OpenCV feature matching and is slower.",
+                    "  - Combined search returns the stronger result from both methods.",
+                    "  - Results promote higher-resolution candidates among similarly strong matches.",
+                    "",
+                    "Safety",
+                    "  - Indexing stores metadata, dimensions, hashes, and checksums in SQLite.",
+                    "  - Full file coverage is enabled by default.",
+                    "  - Settings can opt out of videos, archives, cache/dev folders, small images, and very large image hashing.",
+                    "  - Original files are not deleted or modified.",
+                    "  - Copy and export actions only run when you choose them.",
+                ]
+            )
+        )
+        layout.addWidget(text)
         return widget
 
     def refresh_roots(self) -> None:
@@ -305,6 +389,7 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.worker.log.connect(self.log)
         self.worker.progress.connect(self.update_index_progress)
         self.worker.finished_stats.connect(self.index_finished)
+        self.worker.finished.connect(self.index_thread_finished)
         self.worker.start()
 
     def stop_indexing(self) -> None:
@@ -318,9 +403,15 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.index_progress.setRange(0, 1)
         self.index_progress.setValue(1)
         self.index_status.setText(message)
+        self.reset_index_controls()
+        self.log(message)
+
+    def index_thread_finished(self) -> None:
+        self.reset_index_controls()
+
+    def reset_index_controls(self) -> None:
         self.scan_button.setEnabled(True)
         self.stop_button.setEnabled(False)
-        self.log(message)
 
     def update_index_progress(self, current: int, total: int, path: str) -> None:
         if total <= 0:
@@ -339,7 +430,15 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.logger.info("Image search started query=%s", path)
         db = MediaPerceptualFinderDatabase(self.config.database_path)
         try:
-            results = search_by_image(db, path, limit=100)
+            match_mode = "combined" if self.image_crop_match.isChecked() else "hash"
+            results = search_by_image(
+                db,
+                path,
+                limit=100,
+                match_mode=match_mode,
+                prefer_high_resolution=self.config.prefer_high_resolution,
+                max_feature_candidates=self.config.max_feature_candidates,
+            )
             self.logger.info("Image search finished results=%s query=%s", len(results), path)
             self.last_image_results = results
             self.image_results.clear()
@@ -349,7 +448,7 @@ class MediaPerceptualFinderWindow(QMainWindow):
                 self.add_record_item(
                     self.image_results,
                     record,
-                    f"{result.similarity:.3f}  {dims}  {record.size}  {record.path}",
+                    f"{result.similarity:.3f}  {result.match_type}  {dims}  {record.size}  {record.path}",
                 )
         finally:
             db.close()
@@ -378,14 +477,22 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.logger.info("Original finder started folder=%s", folder)
         db = MediaPerceptualFinderDatabase(self.config.database_path)
         try:
-            matches = find_originals(db, folder)
+            match_mode = "combined" if self.originals_crop_match.isChecked() else "hash"
+            matches = find_originals(
+                db,
+                folder,
+                match_mode=match_mode,
+                prefer_high_resolution=self.config.prefer_high_resolution,
+                only_larger_than_query=self.config.only_larger_originals,
+                max_feature_candidates=self.config.max_feature_candidates,
+            )
             self.logger.info("Original finder finished query_files=%s folder=%s", len(matches), folder)
             self.originals_results.clear()
             for query, results in matches.items():
                 self.originals_results.addItem(query)
                 for result in results:
                     self.originals_results.addItem(
-                        f"  {result.original_score:.1f}  {result.similarity:.3f}  {result.record.path}"
+                        f"  {result.original_score:.1f}  {result.similarity:.3f}  {result.match_type}  {result.record.path}"
                     )
         finally:
             db.close()
@@ -405,19 +512,36 @@ class MediaPerceptualFinderWindow(QMainWindow):
         self.config.seven_zip_path = self.seven_zip_path.text().strip()
         self.config.ffmpeg_path = self.ffmpeg_path.text().strip()
         self.config.ffprobe_path = self.ffprobe_path.text().strip()
-        try:
-            self.config.max_index_workers = max(0, int(self.max_workers.text().strip() or "0"))
-        except ValueError:
-            self.config.max_index_workers = 0
-            self.max_workers.setText("0")
+        self.config.max_index_workers = self.read_nonnegative_int(self.max_workers, 0)
+        self.config.max_archive_entry_mb = max(1, self.read_nonnegative_int(self.max_archive_entry_mb, 512))
+        self.config.max_image_megapixels = self.read_nonnegative_int(self.max_image_megapixels, 0)
+        self.config.min_image_width = self.read_nonnegative_int(self.min_image_width, 0)
+        self.config.min_image_height = self.read_nonnegative_int(self.min_image_height, 0)
+        self.config.commit_interval = self.read_nonnegative_int(self.commit_interval, 500)
+        self.config.max_feature_candidates = self.read_nonnegative_int(self.max_feature_candidates, 0)
+        self.config.index_images = self.index_images.isChecked()
+        self.config.index_videos = self.index_videos.isChecked()
+        self.config.index_archives = self.index_archives.isChecked()
+        self.config.skip_common_cache_dirs = self.skip_common_cache_dirs.isChecked()
+        self.config.prefer_high_resolution = self.prefer_high_resolution.isChecked()
+        self.config.only_larger_originals = self.only_larger_originals.isChecked()
+        self.config.show_result_thumbnails = self.show_result_thumbnails.isChecked()
         save_config(self.config)
         self.log("Settings saved")
         self.logger.info("Settings saved")
 
+    def read_nonnegative_int(self, field: QLineEdit, default: int) -> int:
+        try:
+            value = max(0, int(field.text().strip() or str(default)))
+        except ValueError:
+            value = default
+        field.setText(str(value))
+        return value
+
     def add_record_item(self, list_widget: QListWidget, record: MediaRecord, text: str) -> None:
         item = QListWidgetItem(text)
         item.setData(Qt.ItemDataRole.UserRole, record)
-        if QPixmap is not None and record.media_type == "image" and not record.archive_path:
+        if self.config.show_result_thumbnails and QPixmap is not None and record.media_type == "image" and not record.archive_path:
             pixmap = QPixmap(record.path)
             if not pixmap.isNull():
                 item.setIcon(QIcon(pixmap.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio)))

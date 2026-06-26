@@ -99,6 +99,84 @@ def test_indexer_stores_content_checksum(tmp_path: Path) -> None:
     assert len(records[0].content_sha256 or "") == 64
 
 
+def test_indexer_can_opt_out_of_videos(tmp_path: Path) -> None:
+    (tmp_path / "clip.mp4").write_bytes(b"not a real video")
+    config = MediaPerceptualFinderConfig(
+        scan_roots=[str(tmp_path)],
+        database_path=str(tmp_path / "index.sqlite3"),
+        index_videos=False,
+    )
+    db = MediaPerceptualFinderDatabase(config.database_path)
+    try:
+        stats = MediaIndexer(db, config).index_roots()
+        records = db.iter_media()
+    finally:
+        db.close()
+
+    assert stats.total_files == 0
+    assert records == []
+
+
+def test_indexer_can_skip_common_cache_dirs(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "node_modules"
+    cache_dir.mkdir()
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(cache_dir / "skip.png")
+    Image.new("RGB", (8, 8), (0, 255, 0)).save(tmp_path / "keep.png")
+    config = MediaPerceptualFinderConfig(
+        scan_roots=[str(tmp_path)],
+        database_path=str(tmp_path / "index.sqlite3"),
+        skip_common_cache_dirs=True,
+    )
+    db = MediaPerceptualFinderDatabase(config.database_path)
+    try:
+        stats = MediaIndexer(db, config).index_roots()
+        records = db.iter_media()
+    finally:
+        db.close()
+
+    assert stats.indexed == 1
+    assert len(records) == 1
+    assert records[0].path.endswith("keep.png")
+
+
+def test_indexer_includes_common_cache_dirs_by_default(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "node_modules"
+    cache_dir.mkdir()
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(cache_dir / "keep-too.png")
+    Image.new("RGB", (8, 8), (0, 255, 0)).save(tmp_path / "keep.png")
+    config = MediaPerceptualFinderConfig(scan_roots=[str(tmp_path)], database_path=str(tmp_path / "index.sqlite3"))
+    db = MediaPerceptualFinderDatabase(config.database_path)
+    try:
+        stats = MediaIndexer(db, config).index_roots()
+        records = db.iter_media()
+    finally:
+        db.close()
+
+    assert stats.indexed == 2
+    assert len(records) == 2
+
+
+def test_indexer_can_opt_out_of_small_images(tmp_path: Path) -> None:
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(tmp_path / "small.png")
+    Image.new("RGB", (80, 80), (0, 255, 0)).save(tmp_path / "large.png")
+    config = MediaPerceptualFinderConfig(
+        scan_roots=[str(tmp_path)],
+        database_path=str(tmp_path / "index.sqlite3"),
+        min_image_width=32,
+        min_image_height=32,
+    )
+    db = MediaPerceptualFinderDatabase(config.database_path)
+    try:
+        stats = MediaIndexer(db, config).index_roots()
+        records = db.iter_media()
+    finally:
+        db.close()
+
+    assert stats.indexed == 1
+    assert len(records) == 1
+    assert records[0].path.endswith("large.png")
+
+
 def test_indexer_reuses_checksum_metadata_for_new_path(tmp_path: Path) -> None:
     source = tmp_path / "one.png"
     duplicate = tmp_path / "copy.png"

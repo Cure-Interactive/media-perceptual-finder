@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,19 +27,24 @@ class HashResult:
     phash: str | None
 
 
-def hash_image(path: str | Path) -> HashResult:
+def hash_image(path: str | Path, max_megapixels: int = 0) -> HashResult:
     try:
-        with Image.open(path) as image:
-            frame = next(ImageSequence.Iterator(image)).convert("RGB")
-            width, height = image.size
-            return HashResult(
-                width=width,
-                height=height,
-                duration=None,
-                ahash=average_hash(frame),
-                dhash=difference_hash(frame),
-                phash=perceptual_hash(frame),
-            )
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=Image.DecompressionBombWarning)
+            warnings.filterwarnings("ignore", message="Palette images with Transparency expressed in bytes.*")
+            with Image.open(path) as image:
+                width, height = image.size
+                if max_megapixels > 0 and (width * height) > max_megapixels * 1_000_000:
+                    return HashResult(width=width, height=height, duration=None, ahash=None, dhash=None, phash=None)
+                frame = next(ImageSequence.Iterator(image)).convert("RGB")
+                return HashResult(
+                    width=width,
+                    height=height,
+                    duration=None,
+                    ahash=average_hash(frame),
+                    dhash=difference_hash(frame),
+                    phash=perceptual_hash(frame),
+                )
     except (OSError, UnidentifiedImageError):
         return HashResult(None, None, None, None, None, None)
 
@@ -65,6 +71,8 @@ def hash_video(path: str | Path, ffmpeg_path: str = "", ffprobe_path: str = "") 
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
@@ -99,6 +107,8 @@ def hash_video(path: str | Path, ffmpeg_path: str = "", ffprobe_path: str = "") 
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=60,
             )

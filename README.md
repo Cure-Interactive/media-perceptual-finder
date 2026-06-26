@@ -11,11 +11,15 @@ It indexes media into SQLite, computes perceptual hashes for image matching, sup
 - Videos: mp4, mov, mkv, webm, avi, wmv, flv, mpg, mpeg, m4v.
 - Archives: zip natively; tar/gz/bz2/xz where Python tar support applies; 7z/rar and other formats through a configured 7-Zip executable.
 - Image hashes: aHash, dHash, pHash through Pillow and ImageHash.
+- Crop/resize image matching through OpenCV feature matching when enabled.
 - Video hashes: ffprobe metadata plus ffmpeg representative frame extraction.
 - SQLite index with unchanged-file skipping by path, size, modified time, and archive entry metadata.
 - SHA-256 content checksums let the index recognize identical files at new paths and reuse existing perceptual hashes.
 - Multi-threaded indexing uses detected CPU count by default and can be capped in Settings or with `--set-workers`.
 - Recycle Bin and Trash paths are ignored by default, including `$Recycle.Bin`, `RECYCLER`, `RECYCLED`, `.Trash`, `.Trashes`, and `Trash` path components.
+- Full file coverage is enabled by default; Settings can opt out of videos, archives, common cache/dev folders, small images, and hashing very large images.
+- Long indexing runs can commit periodically so completed work is retained if a scan is stopped later.
+- Crop/resize searches use cheap candidate ordering before OpenCV matching and can optionally cap expensive comparisons for faster results.
 - Original-finder scoring using similarity, pixel count, file size, source-like extensions, filename penalties, and archive backup bonuses.
 - Copy/extract actions preserve source files and write logs.
 
@@ -73,9 +77,14 @@ The Index tab has Start Indexing and Stop Indexing controls. Stopping is coopera
 media-perceptual-finder config --add-root /path/to/assets
 media-perceptual-finder index
 media-perceptual-finder search-image path/to/query.png --limit 25 --csv results.csv
-media-perceptual-finder find-originals path/to/current/screenshots --csv originals.csv
+media-perceptual-finder search-image path/to/query.png --match-mode combined --limit 25 --csv results.csv
+media-perceptual-finder find-originals path/to/current/screenshots --match-mode combined --csv originals.csv
 media-perceptual-finder export-results keyword-results.csv --keyword screenshot
 ```
+
+`--match-mode hash` is the default and fastest mode for resized or recompressed whole-image matches.
+Use `--match-mode features` or `--match-mode crop` for crop/resize matching against normal indexed image files.
+Use `--match-mode combined` to return the stronger of whole-image hash matching and crop/resize feature matching.
 
 From a source checkout, the root-level CLI launcher also works:
 

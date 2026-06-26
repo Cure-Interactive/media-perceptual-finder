@@ -11,7 +11,13 @@ from pathlib import Path
 from .archives import ArchiveReader
 from .checksum import sha256_file
 from .config import MediaPerceptualFinderConfig
-from .constants import ARCHIVE_EXTENSIONS, DEFAULT_IGNORED_PATH_PARTS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from .constants import (
+    ARCHIVE_EXTENSIONS,
+    COMMON_CACHE_PATH_PARTS,
+    DEFAULT_IGNORED_PATH_PARTS,
+    IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+)
 from .database import MediaPerceptualFinderDatabase
 from .hashing import hash_image, hash_video
 from .models import MediaRecord
@@ -83,16 +89,16 @@ class MediaIndexer:
         return max(1, os.cpu_count() or 1)
 
     def count_candidates(self, root: Path) -> int:
-        if self.should_cancel() or not root.exists() or is_ignored_path(root):
+        if self.should_cancel() or not root.exists() or self.is_ignored_path(root):
             return 0
         if root.is_file():
-            return int(is_candidate_path(root))
+            return int(self.is_candidate_path(root))
         total = 0
         for current_root, dirnames, filenames in os.walk(root):
             if self.should_cancel():
                 return total
-            dirnames[:] = [name for name in dirnames if not is_ignored_path(Path(current_root) / name)]
-            total += sum(1 for filename in filenames if is_candidate_path(Path(current_root) / filename))
+            dirnames[:] = [name for name in dirnames if not self.is_ignored_path(Path(current_root) / name)]
+            total += sum(1 for filename in filenames if self.is_candidate_path(Path(current_root) / filename))
         return total
 
     def index_root(self, root: Path, stats: IndexStats) -> None:
@@ -102,12 +108,12 @@ class MediaIndexer:
             self.log(f"Missing scan root: {root}")
             stats.errors += 1
             return
-        if is_ignored_path(root):
+        if self.is_ignored_path(root):
             self.log(f"Skipped ignored path: {root}")
             stats.skipped += 1
             return
         if not root.is_dir():
-            if root.is_file() and is_candidate_path(root):
+            if root.is_file() and self.is_candidate_path(root):
                 self.index_path(root, stats)
                 self._mark_processed(stats, root)
             return
@@ -115,13 +121,13 @@ class MediaIndexer:
             if self._cancelled(stats):
                 return
             before = len(dirnames)
-            dirnames[:] = [name for name in dirnames if not is_ignored_path(Path(current_root) / name)]
+            dirnames[:] = [name for name in dirnames if not self.is_ignored_path(Path(current_root) / name)]
             stats.skipped += before - len(dirnames)
             for filename in filenames:
                 if self._cancelled(stats):
                     return
                 path = Path(current_root) / filename
-                if is_ignored_path(path) or not is_candidate_path(path):
+                if self.is_ignored_path(path) or not self.is_candidate_path(path):
                     stats.skipped += 1
                     continue
                 self.index_path(path, stats)
@@ -174,23 +180,23 @@ class MediaIndexer:
                 self.log(f"Missing scan root: {root}")
                 stats.errors += 1
                 continue
-            if is_ignored_path(root):
+            if self.is_ignored_path(root):
                 self.log(f"Skipped ignored path: {root}")
                 stats.skipped += 1
                 continue
             if root.is_file():
-                if is_candidate_path(root):
+                if self.is_candidate_path(root):
                     yield root
                 continue
             for current_root, dirnames, filenames in os.walk(root):
                 if self._cancelled(stats):
                     return
                 before = len(dirnames)
-                dirnames[:] = [name for name in dirnames if not is_ignored_path(Path(current_root) / name)]
+                dirnames[:] = [name for name in dirnames if not self.is_ignored_path(Path(current_root) / name)]
                 stats.skipped += before - len(dirnames)
                 for filename in filenames:
                     path = Path(current_root) / filename
-                    if is_ignored_path(path) or not is_candidate_path(path):
+                    if self.is_ignored_path(path) or not self.is_candidate_path(path):
                         stats.skipped += 1
                         continue
                     yield path
@@ -215,20 +221,22 @@ class MediaIndexer:
             file_stat = path.stat()
         except OSError as exc:
             return IndexTaskResult(path=path, records=[], errors=1, logs=[f"Cannot read {path}: {exc}"])
-        if extension in IMAGE_EXTENSIONS:
+        if extension in IMAGE_EXTENSIONS and self.config.index_images:
             record = self.build_file_record(path, "image", file_stat.st_size, file_stat.st_mtime)
-            return IndexTaskResult(path=path, records=[record])
-        if extension in VIDEO_EXTENSIONS:
+            return IndexTaskResult(path=path, records=[record] if record else [], skipped=0 if record else 1)
+        if extension in VIDEO_EXTENSIONS and self.config.index_videos:
             record = self.build_file_record(path, "video", file_stat.st_size, file_stat.st_mtime)
             return IndexTaskResult(path=path, records=[record])
-        if extension in ARCHIVE_EXTENSIONS:
+        if extension in ARCHIVE_EXTENSIONS and self.config.index_archives:
             return self.build_archive_result(path, file_stat.st_mtime)
         return IndexTaskResult(path=path, records=[], skipped=1)
 
-    def build_file_record(self, path: Path, media_type: str, size: int, modified_time: float) -> MediaRecord:
+    def build_file_record(self, path: Path, media_type: str, size: int, modified_time: float) -> MediaRecord | None:
         content_sha256 = sha256_file(path)
         cached = self.cached_checksum_record(content_sha256)
         if cached:
+            if media_type == "image" and self.skip_image_size(cached.width, cached.height):
+                return None
             return self.record_from_cached_hashes(
                 cached=cached,
                 media_type=media_type,
@@ -240,7 +248,13 @@ class MediaIndexer:
                 extension=path.suffix.lower(),
                 content_sha256=content_sha256,
             )
-        result = hash_image(path) if media_type == "image" else hash_video(path, self.config.ffmpeg_path, self.config.ffprobe_path)
+        result = (
+            hash_image(path, self.config.max_image_megapixels)
+            if media_type == "image"
+            else hash_video(path, self.config.ffmpeg_path, self.config.ffprobe_path)
+        )
+        if media_type == "image" and self.skip_image_size(result.width, result.height):
+            return None
         return MediaRecord(
             id=None,
             media_type=media_type,
@@ -276,10 +290,12 @@ class MediaIndexer:
             try:
                 content_sha256 = sha256_file(extracted)
                 media_type = "image" if entry.extension in IMAGE_EXTENSIONS else "video"
+                if not self.should_index_media_type(media_type):
+                    skipped += 1
+                    continue
                 cached = self.cached_checksum_record(content_sha256)
                 if cached:
-                    records.append(
-                        self.record_from_cached_hashes(
+                    cached_record = self.record_from_cached_hashes(
                             cached=cached,
                             media_type=media_type,
                             path=virtual_path,
@@ -290,13 +306,19 @@ class MediaIndexer:
                             extension=entry.extension,
                             content_sha256=content_sha256,
                         )
-                    )
+                    if media_type == "image" and self.skip_image_size(cached_record.width, cached_record.height):
+                        skipped += 1
+                    else:
+                        records.append(cached_record)
                 else:
                     result = (
-                        hash_image(extracted)
+                        hash_image(extracted, self.config.max_image_megapixels)
                         if media_type == "image"
                         else hash_video(extracted, self.config.ffmpeg_path, self.config.ffprobe_path)
                     )
+                    if media_type == "image" and self.skip_image_size(result.width, result.height):
+                        skipped += 1
+                        continue
                     records.append(
                         MediaRecord(
                             id=None,
@@ -342,6 +364,7 @@ class MediaIndexer:
             if record.content_sha256:
                 self.remember_checksum_record(record)
             stats.indexed += 1
+            self.commit_periodically(stats)
 
     def cached_checksum_record(self, content_sha256: str) -> MediaRecord | None:
         with self.checksum_cache_lock:
@@ -386,7 +409,7 @@ class MediaIndexer:
     def index_path(self, path: Path, stats: IndexStats) -> None:
         if self._cancelled(stats):
             return
-        if is_ignored_path(path):
+        if self.is_ignored_path(path):
             stats.skipped += 1
             return
         stats.scanned += 1
@@ -397,11 +420,11 @@ class MediaIndexer:
             self.log(f"Cannot read {path}: {exc}")
             stats.errors += 1
             return
-        if extension in IMAGE_EXTENSIONS:
+        if extension in IMAGE_EXTENSIONS and self.config.index_images:
             self._index_file(path, "image", file_stat.st_size, file_stat.st_mtime, stats)
-        elif extension in VIDEO_EXTENSIONS:
+        elif extension in VIDEO_EXTENSIONS and self.config.index_videos:
             self._index_file(path, "video", file_stat.st_size, file_stat.st_mtime, stats)
-        elif extension in ARCHIVE_EXTENSIONS:
+        elif extension in ARCHIVE_EXTENSIONS and self.config.index_archives:
             self._index_archive(path, file_stat.st_mtime, stats)
 
     def _index_file(self, path: Path, media_type: str, size: int, modified_time: float, stats: IndexStats) -> None:
@@ -411,9 +434,13 @@ class MediaIndexer:
             stats.skipped += 1
             return
         record = self.build_file_record(path, media_type, size, modified_time)
+        if record is None:
+            stats.skipped += 1
+            return
         self.db.upsert_media(record)
         self.remember_checksum_record(record)
         stats.indexed += 1
+        self.commit_periodically(stats)
 
     def _index_archive(self, path: Path, archive_mtime: float, stats: IndexStats) -> None:
         self.log(f"Scanning archive: {path}")
@@ -434,6 +461,9 @@ class MediaIndexer:
             try:
                 content_sha256 = sha256_file(extracted)
                 media_type = "image" if entry.extension in IMAGE_EXTENSIONS else "video"
+                if not self.should_index_media_type(media_type):
+                    stats.skipped += 1
+                    continue
                 cached = self.cached_checksum_record(content_sha256)
                 if cached:
                     record = self.record_from_cached_hashes(
@@ -447,12 +477,18 @@ class MediaIndexer:
                         extension=entry.extension,
                         content_sha256=content_sha256,
                     )
+                    if media_type == "image" and self.skip_image_size(record.width, record.height):
+                        stats.skipped += 1
+                        continue
                 else:
                     result = (
-                        hash_image(extracted)
+                        hash_image(extracted, self.config.max_image_megapixels)
                         if media_type == "image"
                         else hash_video(extracted, self.config.ffmpeg_path, self.config.ffprobe_path)
                     )
+                    if media_type == "image" and self.skip_image_size(result.width, result.height):
+                        stats.skipped += 1
+                        continue
                     record = MediaRecord(
                         id=None,
                         media_type=media_type,
@@ -473,6 +509,7 @@ class MediaIndexer:
                 self.db.upsert_media(record)
                 self.remember_checksum_record(record)
                 stats.indexed += 1
+                self.commit_periodically(stats)
             finally:
                 shutil.rmtree(extracted.parent, ignore_errors=True)
 
@@ -490,6 +527,44 @@ class MediaIndexer:
 
     def _emit_progress(self, stats: IndexStats, current_path: str) -> None:
         self.progress(stats.processed_files, stats.total_files, current_path)
+
+    def is_candidate_path(self, path: Path) -> bool:
+        extension = path.suffix.lower()
+        if extension in IMAGE_EXTENSIONS:
+            return bool(self.config.index_images)
+        if extension in VIDEO_EXTENSIONS:
+            return bool(self.config.index_videos)
+        if extension in ARCHIVE_EXTENSIONS:
+            return bool(self.config.index_archives)
+        return False
+
+    def should_index_media_type(self, media_type: str) -> bool:
+        if media_type == "image":
+            return bool(self.config.index_images)
+        if media_type == "video":
+            return bool(self.config.index_videos)
+        return False
+
+    def is_ignored_path(self, path: Path) -> bool:
+        if is_ignored_path(path):
+            return True
+        if not self.config.skip_common_cache_dirs:
+            return False
+        return path.name.lower() in COMMON_CACHE_PATH_PARTS
+
+    def commit_periodically(self, stats: IndexStats) -> None:
+        interval = int(getattr(self.config, "commit_interval", 0) or 0)
+        if interval > 0 and stats.indexed > 0 and stats.indexed % interval == 0:
+            self.db.commit()
+
+    def skip_image_size(self, width: int | None, height: int | None) -> bool:
+        min_width = int(getattr(self.config, "min_image_width", 0) or 0)
+        min_height = int(getattr(self.config, "min_image_height", 0) or 0)
+        if min_width <= 0 and min_height <= 0:
+            return False
+        if width is None or height is None:
+            return False
+        return width < min_width or height < min_height
 
 
 def is_ignored_path(path: Path) -> bool:

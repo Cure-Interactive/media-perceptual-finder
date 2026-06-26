@@ -78,3 +78,21 @@ DEFAULT_IGNORED_PATH_PARTS = {
     ".trashes",
     "trash",
 }
+
+COMMON_CACHE_PATH_PARTS = {
+    ".cache",
+    ".git",
+    ".hg",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".svn",
+    ".tox",
+    ".venv",
+    "__pycache__",
+    "cache",
+    "caches",
+    "node_modules",
+    "temp",
+    "tmp",
+}

@@ -28,3 +28,4 @@ class SearchResult:
     similarity: float
     distance: int
     original_score: float = 0.0
+    match_type: str = "hash"
