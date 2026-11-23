@@ -43,7 +43,7 @@ def log_directory() -> Path:
     override = os.environ.get("MEDIA_PERCEPTUAL_FINDER_LOG_DIR")
     if override:
         return Path(override).expanduser()
-    return source_root() / "_log"
+    return source_root() / "__log"
 
 
 def source_root() -> Path:

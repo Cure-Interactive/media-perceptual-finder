@@ -12,17 +12,17 @@ dist/
 *.egg-info/
 
 # Test and tooling caches
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+.pytest__cache/
+.mypy__cache/
+.ruff__cache/
 .coverage
 htmlcov/
 
 # Logs and local output
-_cache/
-_log/
+__cache/
+__log/
 _logs/
-a_log/
+a__log/
 *.log
 
 # Runtime/local state

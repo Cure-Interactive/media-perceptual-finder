@@ -114,11 +114,11 @@ media-perceptual-finder config --set-workers 0
 
 ## SQLite Schema
 
-The local database defaults to the repo-local ignored `_cache/` directory:
+The local database defaults to the repo-local ignored `__cache/` directory:
 
-- `_cache/media-perceptual-finder.sqlite3`
+- `__cache/media-perceptual-finder.sqlite3`
 
-The default config file, export folder, archive extraction scratch space, and video frame scratch space also live under `_cache/`. Set `MEDIA_PERCEPTUAL_FINDER_HOME` to override this storage root, or use `--set-db` / the GUI Settings tab to choose a database path.
+The default config file, export folder, archive extraction scratch space, and video frame scratch space also live under `__cache/`. Set `MEDIA_PERCEPTUAL_FINDER_HOME` to override this storage root, or use `--set-db` / the GUI Settings tab to choose a database path.
 
 `media` table:
 
@@ -163,4 +163,4 @@ Media Perceptual Finder never deletes or alters indexed originals. Archive entri
 
 ## Logs
 
-Each CLI or GUI launch creates a timestamped log file in the root-level `_log/` directory, such as `_log/media-perceptual-finder-20260619-104500-gui.log`. Set `MEDIA_PERCEPTUAL_FINDER_LOG_DIR` to override the log directory.
+Each CLI or GUI launch creates a timestamped log file in the root-level `__log/` directory, such as `__log/media-perceptual-finder-20260619-104500-gui.log`. Set `MEDIA_PERCEPTUAL_FINDER_LOG_DIR` to override the log directory.

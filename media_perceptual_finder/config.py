@@ -12,7 +12,7 @@ def app_dir() -> Path:
     override = os.environ.get("MEDIA_PERCEPTUAL_FINDER_HOME")
     if override:
         return Path(override).expanduser()
-    return source_root() / "_cache"
+    return source_root() / "__cache"
 
 
 def cache_temp_dir() -> Path:
